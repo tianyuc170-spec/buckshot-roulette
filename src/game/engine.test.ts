@@ -99,8 +99,31 @@ describe('Buckshot Roulette authoritative engine', () => {
 
     expect('chamber' in view1).toBe(false);
     expect(view1.chamberRemaining).toBe(2);
+    expect(view1.chamberRemainingSummary).toEqual({ live: 1, blank: 1 });
     expect(view1.myPeek).toBe('LIVE');
     expect(view2.myPeek).toBeNull();
+  });
+
+  it('updates chamberRemainingSummary accurately after BEER and SHOOT', () => {
+    const state = makePlayingTwoPlayerState(['LIVE', 'BLANK', 'LIVE']);
+    state.players[0].items = ['BEER'];
+
+    expect(buildRoomView(state, 'p1').chamberRemainingSummary).toEqual({
+      live: 2,
+      blank: 1,
+    });
+
+    expect(useItem(state, 'p1', 0).ok).toBe(true);
+    expect(buildRoomView(state, 'p1').chamberRemainingSummary).toEqual({
+      live: 1,
+      blank: 1,
+    });
+
+    expect(shoot(state, 'p1', 'p1').ok).toBe(true);
+    expect(buildRoomView(state, 'p1').chamberRemainingSummary).toEqual({
+      live: 1,
+      blank: 0,
+    });
   });
 
   it('handles BEER ejection, clears peek, and reloads with sawedOff reset when empty', () => {
