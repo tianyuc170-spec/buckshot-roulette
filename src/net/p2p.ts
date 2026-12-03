@@ -14,17 +14,11 @@ import {
   useItem,
 } from '../game/engine';
 import { ClientMsg, GameState, HostMsg, RoomView } from '../game/types';
+import { createPeerConfig } from './iceConfig';
 
 export const PEER_ID_PREFIX = 'buckshot-v1-';
-export const CONNECT_TIMEOUT_MS = 10000;
+export const CONNECT_TIMEOUT_MS = 15000;
 const MAX_ROOM_CODE_RETRIES = 8;
-
-export const PEER_CONFIG = {
-  iceServers: [
-    { urls: 'stun:stun.cloudflare.com:3478' },
-    { urls: 'stun:stun.l.google.com:19302' },
-  ],
-};
 
 function generateRoomCode(): string {
   return String(Math.floor(1000 + Math.random() * 9000));
@@ -66,11 +60,18 @@ export class HostSession {
   private phaseTimer: number | null = null;
   private destroyed = false;
   private attempts = 0;
+  private readonly forceRelay: boolean;
 
-  constructor(hostId: string, hostName: string, callbacks: HostCallbacks) {
+  constructor(
+    hostId: string,
+    hostName: string,
+    callbacks: HostCallbacks,
+    forceRelay = false,
+  ) {
     this.hostId = hostId;
     this.hostName = hostName;
     this.callbacks = callbacks;
+    this.forceRelay = forceRelay;
     this.openPeerWithRetry();
   }
 
@@ -79,7 +80,7 @@ export class HostSession {
     this.attempts += 1;
     const roomCode = generateRoomCode();
     const peerId = `${PEER_ID_PREFIX}${roomCode}`;
-    const peer = new Peer(peerId, { config: PEER_CONFIG });
+    const peer = new Peer(peerId, { config: createPeerConfig(this.forceRelay) });
     this.peer = peer;
     let opened = false;
 
@@ -303,14 +304,20 @@ export class HostSession {
   }
 }
 
+export interface GuestDiagnostics {
+  stage: string;
+  iceState: RTCIceConnectionState | null;
+}
+
 export interface GuestCallbacks {
   onStatusChange: (status: ConnectionStatus, message?: string) => void;
+  onDiagnosticsChange?: (diagnostics: GuestDiagnostics) => void;
   onView: (view: RoomView) => void;
   onToast: (message: string) => void;
   onFatalError: (message: string) => void;
 }
 
-const FAIL_MESSAGE = '连接房主失败，建议切换 Wi-Fi/流量或换人建房';
+const FAIL_MESSAGE = '连接房主失败，建议切换 Wi-Fi/流量、勾选强制中继或换人建房';
 
 export class GuestSession {
   private peer: Peer | null = null;
@@ -319,23 +326,31 @@ export class GuestSession {
   private readonly playerId: string;
   private readonly playerName: string;
   private readonly callbacks: GuestCallbacks;
+  private forceRelay: boolean;
   private connectTimer: number | null = null;
   private reconnectTimer: number | null = null;
   private hasJoinedOnce = false;
   private destroyed = false;
   private fatalStopped = false;
   private status: ConnectionStatus = 'connecting';
+  private diagnostics: GuestDiagnostics = {
+    stage: '正在连接信令服务器...',
+    iceState: null,
+  };
+  private detachIceListener: (() => void) | null = null;
 
   constructor(
     roomCode: string,
     playerId: string,
     playerName: string,
     callbacks: GuestCallbacks,
+    forceRelay = false,
   ) {
     this.roomCode = roomCode;
     this.playerId = playerId;
     this.playerName = playerName;
     this.callbacks = callbacks;
+    this.forceRelay = forceRelay;
 
     document.addEventListener('visibilitychange', this.handleVisibilityChange);
     this.connect();
@@ -344,6 +359,37 @@ export class GuestSession {
   private setStatus(status: ConnectionStatus, message?: string): void {
     this.status = status;
     this.callbacks.onStatusChange(status, message);
+  }
+
+  private updateDiagnostics(
+    stage: string,
+    iceState: RTCIceConnectionState | null = this.diagnostics.iceState,
+  ): void {
+    this.diagnostics = { stage, iceState };
+    this.callbacks.onDiagnosticsChange?.(this.diagnostics);
+  }
+
+  private attachIceMonitor(conn: DataConnection): void {
+    const pc = conn.peerConnection;
+    if (!pc) return;
+
+    this.detachIceListener?.();
+    const onIceChange = () => {
+      if (this.destroyed || this.fatalStopped || this.conn !== conn) return;
+      this.updateDiagnostics(this.diagnostics.stage, pc.iceConnectionState);
+    };
+
+    const prevHandler = pc.oniceconnectionstatechange;
+    pc.oniceconnectionstatechange = (ev) => {
+      prevHandler?.call(pc, ev);
+      onIceChange();
+    };
+    this.detachIceListener = () => {
+      if (pc.oniceconnectionstatechange) {
+        pc.oniceconnectionstatechange = prevHandler;
+      }
+    };
+    this.updateDiagnostics(this.diagnostics.stage, pc.iceConnectionState);
   }
 
   private handleVisibilityChange = (): void => {
@@ -356,8 +402,11 @@ export class GuestSession {
     }
   };
 
-  retry(): void {
+  retry(forceRelay?: boolean): void {
     if (this.destroyed || this.fatalStopped) return;
+    if (forceRelay !== undefined) {
+      this.forceRelay = forceRelay;
+    }
     this.cleanupConnectionOnly();
     this.setStatus(this.hasJoinedOnce ? 'reconnecting' : 'connecting');
     this.connect();
@@ -367,8 +416,9 @@ export class GuestSession {
     if (this.destroyed || this.fatalStopped) return;
     this.clearTimers();
 
-    const peer = new Peer({ config: PEER_CONFIG });
+    const peer = new Peer({ config: createPeerConfig(this.forceRelay) });
     this.peer = peer;
+    this.updateDiagnostics('正在连接信令服务器...', null);
 
     this.connectTimer = window.setTimeout(() => {
       if (this.destroyed || this.fatalStopped) return;
@@ -383,13 +433,27 @@ export class GuestSession {
         peer.destroy();
         return;
       }
+      this.updateDiagnostics('信令已就绪 -> 正在打洞/协商中继...', null);
       const conn = peer.connect(`${PEER_ID_PREFIX}${this.roomCode}`, {
         reliable: true,
       });
       this.conn = conn;
+      this.attachIceMonitor(conn);
+
+      conn.on('iceStateChanged', (state) => {
+        if (this.destroyed || this.fatalStopped || this.conn !== conn) return;
+        this.updateDiagnostics(this.diagnostics.stage, state);
+      });
 
       conn.on('open', () => {
         if (this.destroyed || this.fatalStopped) return;
+        if (!this.detachIceListener) {
+          this.attachIceMonitor(conn);
+        }
+        this.updateDiagnostics(
+          '信令已就绪 -> 正在打洞/协商中继 -> 数据通道已打开',
+          conn.peerConnection?.iceConnectionState ?? this.diagnostics.iceState,
+        );
         const joinMsg: ClientMsg = {
           type: 'JOIN',
           playerId: this.playerId,
@@ -497,6 +561,8 @@ export class GuestSession {
 
   private cleanupConnectionOnly(): void {
     this.clearTimers();
+    this.detachIceListener?.();
+    this.detachIceListener = null;
     if (this.conn) {
       try {
         this.conn.close();
