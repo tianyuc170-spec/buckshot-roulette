@@ -283,6 +283,40 @@ button:disabled {
   gap: 8px;
 }
 
+.relay-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+  cursor: pointer;
+  user-select: none;
+}
+
+.relay-toggle input {
+  accent-color: var(--amber);
+  margin: 0;
+  cursor: pointer;
+}
+
+.diag-block {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.diag-stage {
+  font-size: 12px;
+  color: var(--text);
+  line-height: 1.35;
+}
+
+.diag-line {
+  font-size: 11px;
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
 .lobby-code-bar {
   display: flex;
   align-items: center;
@@ -756,6 +790,15 @@ button:disabled {
 @media (max-height: 500px) {
   .app-shell {
     padding: 4px max(10px, env(safe-area-inset-right)) 4px max(10px, env(safe-area-inset-left));
+  }
+
+  .card-panel {
+    padding: 10px 14px;
+    gap: 8px;
+  }
+
+  .brand-title {
+    font-size: 20px;
   }
 
   .table-layout {
