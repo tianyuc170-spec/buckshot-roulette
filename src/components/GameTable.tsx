@@ -245,7 +245,7 @@ export const GameTable: React.FC<GameTableProps> = ({
             <span>🔴×{view.roundLoadSummary.live}</span>
             <span>⚪×{view.roundLoadSummary.blank}</span>
             <span>|</span>
-            <span>余 {view.chamberRemaining} 发</span>
+            <span>余 🔴×{view.chamberRemainingSummary.live} ⚪×{view.chamberRemainingSummary.blank}</span>
           </div>
 
           {view.sawedOff && (
