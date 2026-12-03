@@ -1,19 +1,16 @@
 /**
- * 国内可用 STUN 服务器列表（跨网模式时与房主本地 TURN 合并）
+ * 公共 STUN 服务器列表：
+ * 客机在非 lan=1 模式下默认使用，用于获取公网反射地址并与房主 TURN 中继建联。
  */
-export const DOMESTIC_STUN_SERVERS: RTCIceServer[] = [
+export const PUBLIC_STUN_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun.qq.com:3478' },
   { urls: 'stun:stun.miwifi.com:3478' },
   { urls: 'stun:stun.cloudflare.com:3478' },
+  { urls: 'stun:stun.relay.metered.ca:80' },
 ];
 
 const HOST_TURN_STORAGE_KEY = 'buckshot_host_turn_ice_servers';
 const HOST_CROSS_NETWORK_KEY = 'buckshot_host_cross_network_enabled';
-
-export interface BoundRelayConfig {
-  boundRoomId: string;
-  iceServers: RTCIceServer[];
-}
 
 export interface InviteContext {
   initialRoomCode: string;
@@ -23,14 +20,6 @@ export interface InviteContext {
 export type ValidationResult =
   | { ok: true; servers: RTCIceServer[] }
   | { ok: false; error: string };
-
-// 仅保存在内存中：严禁写入 localStorage 或 sessionStorage
-let boundRelayConfig: BoundRelayConfig | null = null;
-let initialUrlConsumed = false;
-let cachedInviteContext: InviteContext = {
-  initialRoomCode: '',
-  forceLanFromUrl: false,
-};
 
 function isAllowedIceUrl(url: string): boolean {
   const normalized = url.trim().toLowerCase();
@@ -187,17 +176,17 @@ export function setHostCrossNetworkPreference(enabled: boolean): void {
   }
 }
 
-export function mergeWithDomesticStun(turnServers: RTCIceServer[]): RTCIceServer[] {
-  const domesticUrls = new Set(
-    DOMESTIC_STUN_SERVERS.map((s) => String(s.urls).toLowerCase()),
+export function mergeWithPublicStun(turnServers: RTCIceServer[]): RTCIceServer[] {
+  const stunUrls = new Set(
+    PUBLIC_STUN_SERVERS.map((s) => String(s.urls).toLowerCase()),
   );
   const filteredExtra = turnServers.filter((entry) => {
     if (typeof entry.urls === 'string') {
-      return !domesticUrls.has(entry.urls.toLowerCase());
+      return !stunUrls.has(entry.urls.toLowerCase());
     }
     return true;
   });
-  return [...DOMESTIC_STUN_SERVERS, ...filteredExtra];
+  return [...PUBLIC_STUN_SERVERS, ...filteredExtra];
 }
 
 export function createPeerConfig(
@@ -215,140 +204,43 @@ export function createPeerConfig(
   };
 }
 
-function bytesToBase64Url(bytes: Uint8Array): string {
-  let binary = '';
-  for (let i = 0; i < bytes.length; i += 1) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
-}
-
-function base64UrlToBytes(encoded: string): Uint8Array {
-  const base64 = encoded.replace(/-/g, '+').replace(/_/g, '/');
-  const padLength = (4 - (base64.length % 4)) % 4;
-  const padded = `${base64}${'='.repeat(padLength)}`;
-  const binary = atob(padded);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return bytes;
-}
-
-export function encodeRelayIceServers(servers: RTCIceServer[]): string {
-  const json = JSON.stringify(servers);
-  const bytes = new TextEncoder().encode(json);
-  return bytesToBase64Url(bytes);
-}
-
-export function decodeRelayIceServers(encoded: string): RTCIceServer[] | null {
+export function getInviteContextFromUrl(): InviteContext {
   try {
-    const bytes = base64UrlToBytes(encoded.trim());
-    const json = new TextDecoder().decode(bytes);
-    const parsed: unknown = JSON.parse(json);
-    const result = validateIceServers(parsed);
-    return result.ok ? result.servers : null;
+    const search = new URLSearchParams(window.location.search);
+    const initialRoomCode = (search.get('room') ?? '').replace(/\D/g, '').slice(0, 4);
+    const forceLanFromUrl = search.get('lan') === '1';
+    return { initialRoomCode, forceLanFromUrl };
   } catch {
-    return null;
+    return { initialRoomCode: '', forceLanFromUrl: false };
   }
-}
-
-function extractRelayFromHash(hash: string): string | null {
-  if (!hash || !hash.startsWith('#')) return null;
-  const body = hash.slice(1);
-  if (body.startsWith('relay=')) {
-    const raw = body.slice('relay='.length).split('&')[0] ?? '';
-    return raw ? decodeURIComponent(raw) : null;
-  }
-  const params = new URLSearchParams(body);
-  return params.get('relay');
 }
 
 /**
- * 仅在页面首次加载时调用：从 URL 读取 ?room / ?lan / #relay，
- * 将有效中继强绑定到内存中的 boundRoomId，并立即擦除地址栏中的 #relay 片段。
+ * 客机端 ICE 解析策略：
+ * - 若 URL 显式指定 lan=1，强制返回 [] 仅局域网直连；
+ * - 否则绝不使用 []，至少提供公共 STUN（若本机刚好也保存了 TURN 则一并合并）。
  */
-export function consumeInitialInviteUrl(): InviteContext {
-  if (initialUrlConsumed) {
-    return cachedInviteContext;
+export function resolveGuestIceServers(
+  forceLanFromUrl: boolean,
+  localTurnServers: RTCIceServer[] | null,
+): RTCIceServer[] {
+  if (forceLanFromUrl) {
+    return [];
   }
-  initialUrlConsumed = true;
-
-  try {
-    const search = new URLSearchParams(window.location.search);
-    const roomCode = (search.get('room') ?? '').replace(/\D/g, '').slice(0, 4);
-    const forceLanFromUrl = search.get('lan') === '1';
-    cachedInviteContext = {
-      initialRoomCode: roomCode,
-      forceLanFromUrl,
-    };
-
-    const rawHash = window.location.hash;
-    const relayEncoded = extractRelayFromHash(rawHash);
-
-    if (!forceLanFromUrl && roomCode.length === 4 && relayEncoded) {
-      const decoded = decodeRelayIceServers(relayEncoded);
-      boundRelayConfig = decoded
-        ? { boundRoomId: roomCode, iceServers: decoded }
-        : null;
-    } else {
-      boundRelayConfig = null;
-    }
-
-    if (rawHash) {
-      window.history.replaceState(
-        null,
-        '',
-        `${window.location.pathname}${window.location.search}`,
-      );
-    }
-  } catch {
-    boundRelayConfig = null;
+  if (localTurnServers && localTurnServers.length > 0) {
+    return mergeWithPublicStun(localTurnServers);
   }
-
-  return cachedInviteContext;
-}
-
-export function clearBoundRelay(): void {
-  boundRelayConfig = null;
-}
-
-export function getBoundRelayRoomId(): string | null {
-  return boundRelayConfig?.boundRoomId ?? null;
-}
-
-export function getBoundRelayServersForRoom(
-  roomCode: string,
-  forceLanFromUrl = false,
-): RTCIceServer[] | null {
-  if (forceLanFromUrl || !boundRelayConfig) {
-    return null;
-  }
-  if (boundRelayConfig.boundRoomId !== roomCode) {
-    boundRelayConfig = null;
-    return null;
-  }
-  return mergeWithDomesticStun(boundRelayConfig.iceServers);
+  return [...PUBLIC_STUN_SERVERS];
 }
 
 export function buildInviteUrl(
   origin: string,
   pathname: string,
   roomCode: string,
-  hostRelayServers: RTCIceServer[] | null,
+  isCrossNetworkRoom: boolean,
 ): string {
-  if (!hostRelayServers || hostRelayServers.length === 0) {
+  if (!isCrossNetworkRoom) {
     return `${origin}${pathname}?room=${roomCode}&lan=1`;
   }
-  const encoded = encodeRelayIceServers(hostRelayServers);
-  return `${origin}${pathname}?room=${roomCode}#relay=${encoded}`;
-}
-
-/**
- * 仅用于单元测试重置模块单次读取标记
- */
-export function _resetInviteStateForTests(): void {
-  boundRelayConfig = null;
-  initialUrlConsumed = false;
-  cachedInviteContext = { initialRoomCode: '', forceLanFromUrl: false };
+  return `${origin}${pathname}?room=${roomCode}`;
 }
