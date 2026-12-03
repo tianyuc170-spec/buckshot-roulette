@@ -523,10 +523,6 @@ export function buildRoomView(state: GameState, viewerId: string): RoomView {
     })),
     currentTurnId: current ? current.id : null,
     chamberRemaining: state.chamber.length,
-    chamberRemainingSummary: {
-      live: state.chamber.filter((s) => s === 'LIVE').length,
-      blank: state.chamber.filter((s) => s === 'BLANK').length,
-    },
     roundLoadSummary: { ...state.roundLoadSummary },
     sawedOff: state.sawedOff,
     cuffsUsedThisTurn: state.cuffsUsedThisTurn,
