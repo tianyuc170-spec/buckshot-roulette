@@ -68,6 +68,7 @@ export interface RoomView {
   players: Player[];
   currentTurnId: string | null;
   chamberRemaining: number;
+  chamberRemainingSummary: RoundLoadSummary;
   roundLoadSummary: RoundLoadSummary;
   sawedOff: boolean;
   cuffsUsedThisTurn: boolean;
