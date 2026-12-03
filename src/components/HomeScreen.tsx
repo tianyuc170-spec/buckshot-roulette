@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { parseIceServersInput } from '../net/iceConfig';
 import { ConnectionStatus, GuestDiagnostics } from '../net/p2p';
 
 interface HomeScreenProps {
@@ -8,10 +9,18 @@ interface HomeScreenProps {
   statusMessage: string | null;
   diagnostics: GuestDiagnostics | null;
   forceRelay: boolean;
+  hostHasTurn: boolean;
+  hostSavedTurnJson: string;
+  crossNetworkEnabled: boolean;
+  boundRelayRoom: string | null;
   creating: boolean;
   muted: boolean;
   onToggleMute: () => void;
   onChangeForceRelay: (checked: boolean) => void;
+  onToggleCrossNetwork: (enabled: boolean) => void;
+  onSaveHostTurn: (servers: RTCIceServer[]) => void;
+  onClearHostTurn: () => void;
+  onRoomCodeChange: (nextCode: string) => void;
   onCreateRoom: (name: string) => void;
   onJoinRoom: (name: string, roomCode: string) => void;
   onRetryJoin: () => void;
@@ -25,10 +34,18 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   statusMessage,
   diagnostics,
   forceRelay,
+  hostHasTurn,
+  hostSavedTurnJson,
+  crossNetworkEnabled,
+  boundRelayRoom,
   creating,
   muted,
   onToggleMute,
   onChangeForceRelay,
+  onToggleCrossNetwork,
+  onSaveHostTurn,
+  onClearHostTurn,
+  onRoomCodeChange,
   onCreateRoom,
   onJoinRoom,
   onRetryJoin,
@@ -37,8 +54,33 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const [name, setName] = useState(initialName);
   const [roomCode, setRoomCode] = useState(initialRoomCode);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [turnDraft, setTurnDraft] = useState(hostSavedTurnJson);
+  const [turnError, setTurnError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setTurnDraft(hostSavedTurnJson);
+  }, [hostSavedTurnJson]);
 
   const normalizedName = name.trim() || '玩家';
+  const effectiveCrossNetwork = crossNetworkEnabled && hostHasTurn;
+  const hasBoundRelayForCurrentCode =
+    Boolean(boundRelayRoom) && roomCode === boundRelayRoom;
+
+  const handleSaveTurn = () => {
+    const res = parseIceServersInput(turnDraft);
+    if (!res.ok) {
+      setTurnError(res.error);
+      return;
+    }
+    setTurnError(null);
+    onSaveHostTurn(res.servers);
+  };
+
+  const handleClearTurn = () => {
+    setTurnError(null);
+    setTurnDraft('');
+    onClearHostTurn();
+  };
 
   const handleCreate = () => {
     setLocalError(null);
@@ -92,14 +134,72 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           />
         </div>
 
+        <label className="relay-toggle">
+          <input
+            type="checkbox"
+            checked={effectiveCrossNetwork}
+            onChange={(e) => onToggleCrossNetwork(e.target.checked)}
+            disabled={busy || !hostHasTurn}
+          />
+          <span>
+            启用跨网中继（关闭则仅限局域网）
+            {!hostHasTurn ? ' · 未配置本机中继' : ''}
+          </span>
+        </label>
+
         <button
           type="button"
           className="btn-primary"
           onClick={handleCreate}
           disabled={busy}
         >
-          {creating ? '正在生成房间号...' : '创建房间（当房主）'}
+          {creating
+            ? '正在生成房间号...'
+            : effectiveCrossNetwork
+              ? '创建房间（跨网中继）'
+              : '创建房间（仅局域网）'}
         </button>
+
+        <details className="relay-settings">
+          <summary className="relay-summary">
+            <span>⚙️ 跨网中继设置（仅房主本地保存）</span>
+            <span className="relay-badge">
+              {hostHasTurn ? '已配置' : '未配置'}
+            </span>
+          </summary>
+          <div className="relay-body">
+            <div className="field-label">
+              粘贴 Metered 生成的 iceServers JSON 数组（仅存本机 localStorage）：
+            </div>
+            <textarea
+              className="relay-textarea"
+              rows={3}
+              placeholder='[{"urls":"turn:example:443","username":"...","credential":"..."}]'
+              value={turnDraft}
+              onChange={(e) => setTurnDraft(e.target.value)}
+              disabled={busy}
+            />
+            {turnError && <div className="relay-error">{turnError}</div>}
+            <div className="relay-actions">
+              <button
+                type="button"
+                className="btn-amber btn-sm"
+                onClick={handleSaveTurn}
+                disabled={busy}
+              >
+                保存配置
+              </button>
+              <button
+                type="button"
+                className="btn-ghost btn-sm"
+                onClick={handleClearTurn}
+                disabled={busy}
+              >
+                一键清空
+              </button>
+            </div>
+          </div>
+        </details>
 
         <div className="divider">或者加入朋友的房间</div>
 
@@ -110,9 +210,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             maxLength={4}
             placeholder="4位房号"
             value={roomCode}
-            onChange={(e) =>
-              setRoomCode(e.target.value.replace(/\D/g, '').slice(0, 4))
-            }
+            onChange={(e) => {
+              const cleaned = e.target.value.replace(/\D/g, '').slice(0, 4);
+              setRoomCode(cleaned);
+              onRoomCodeChange(cleaned);
+            }}
             disabled={busy}
           />
           <button
@@ -124,15 +226,21 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           </button>
         </form>
 
-        <label className="relay-toggle">
-          <input
-            type="checkbox"
-            checked={forceRelay}
-            onChange={(e) => onChangeForceRelay(e.target.checked)}
-            disabled={busy}
-          />
-          <span>网络受限时强制走中继（Relay）</span>
-        </label>
+        {hasBoundRelayForCurrentCode ? (
+          <label className="relay-toggle">
+            <input
+              type="checkbox"
+              checked={forceRelay}
+              onChange={(e) => onChangeForceRelay(e.target.checked)}
+              disabled={busy}
+            />
+            <span>网络受限时强制走中继（Relay · 仅本次生效）</span>
+          </label>
+        ) : (
+          <div className="diag-line">
+            🏠 当前加入模式：仅局域网直连（无中继凭据）
+          </div>
+        )}
 
         {localError && <div className="error-box">{localError}</div>}
 
