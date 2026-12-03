@@ -13,7 +13,12 @@ import {
   saveName,
   setActiveGuestRoom,
 } from './net/identity';
-import { ConnectionStatus, GuestSession, HostSession } from './net/p2p';
+import {
+  ConnectionStatus,
+  GuestDiagnostics,
+  GuestSession,
+  HostSession,
+} from './net/p2p';
 
 export const App: React.FC = () => {
   const playerId = useMemo(() => getPlayerId(), []);
@@ -26,6 +31,8 @@ export const App: React.FC = () => {
   const [connectionStatus, setConnectionStatus] =
     useState<ConnectionStatus>('connecting');
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [diagnostics, setDiagnostics] = useState<GuestDiagnostics | null>(null);
+  const [forceRelay, setForceRelay] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [muted, setMuted] = useState<boolean>(() => soundEngine.isMuted());
   const [hitFx, setHitFx] = useState(false);
@@ -99,6 +106,7 @@ export const App: React.FC = () => {
     setCreating(false);
     setView(null);
     setStatusMessage(null);
+    setDiagnostics(null);
     lastSfxSeqRef.current = null;
   }, [playerId]);
 
@@ -122,20 +130,25 @@ export const App: React.FC = () => {
     setCreating(true);
     setRole('host');
 
-    hostRef.current = new HostSession(playerId, name, {
-      onReady: (_code, initialView) => {
-        setCreating(false);
-        setConnectionStatus('connected');
-        lastSfxSeqRef.current = initialView.sfx?.seq ?? 0;
-        setView(initialView);
+    hostRef.current = new HostSession(
+      playerId,
+      name,
+      {
+        onReady: (_code, initialView) => {
+          setCreating(false);
+          setConnectionStatus('connected');
+          lastSfxSeqRef.current = initialView.sfx?.seq ?? 0;
+          setView(initialView);
+        },
+        onView: handleIncomingView,
+        onToast: showToast,
+        onFatalError: (msg) => {
+          teardownSession();
+          showToast(msg);
+        },
       },
-      onView: handleIncomingView,
-      onToast: showToast,
-      onFatalError: (msg) => {
-        teardownSession();
-        showToast(msg);
-      },
-    });
+      forceRelay,
+    );
   };
 
   const handleJoinRoom = useCallback(
@@ -147,21 +160,31 @@ export const App: React.FC = () => {
       setRole('guest');
       setConnectionStatus('connecting');
       setStatusMessage(null);
+      setDiagnostics({ stage: '正在连接信令服务器...', iceState: null });
 
-      guestRef.current = new GuestSession(roomCode, playerId, name, {
-        onStatusChange: (status, msg) => {
-          setConnectionStatus(status);
-          setStatusMessage(msg ?? null);
+      guestRef.current = new GuestSession(
+        roomCode,
+        playerId,
+        name,
+        {
+          onStatusChange: (status, msg) => {
+            setConnectionStatus(status);
+            setStatusMessage(msg ?? null);
+          },
+          onDiagnosticsChange: (diag) => {
+            setDiagnostics(diag);
+          },
+          onView: handleIncomingView,
+          onToast: showToast,
+          onFatalError: (msg) => {
+            teardownSession();
+            showToast(msg);
+          },
         },
-        onView: handleIncomingView,
-        onToast: showToast,
-        onFatalError: (msg) => {
-          teardownSession();
-          showToast(msg);
-        },
-      });
+        forceRelay,
+      );
     },
-    [handleIncomingView, playerId, showToast, teardownSession],
+    [forceRelay, handleIncomingView, playerId, showToast, teardownSession],
   );
 
   // Auto-reconnect guest if they refreshed mid-session
@@ -215,12 +238,15 @@ export const App: React.FC = () => {
           initialRoomCode={initialRoomCode}
           joiningStatus={role === 'guest' ? connectionStatus : null}
           statusMessage={statusMessage}
+          diagnostics={diagnostics}
+          forceRelay={forceRelay}
           creating={creating}
           muted={muted}
           onToggleMute={handleToggleMute}
+          onChangeForceRelay={setForceRelay}
           onCreateRoom={handleCreateRoom}
           onJoinRoom={handleJoinRoom}
-          onRetryJoin={() => guestRef.current?.retry()}
+          onRetryJoin={() => guestRef.current?.retry(forceRelay)}
           onCancelJoin={teardownSession}
         />
       ) : view.phase === 'LOBBY' ? (
