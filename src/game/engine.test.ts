@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildRoomView,
   createInitialState,
+  defaultRng,
   enterLoadChamber,
   finishLoadChamber,
   finishShotResult,
@@ -59,7 +60,7 @@ describe('Buckshot Roulette authoritative engine', () => {
     expect(p2?.name).toBe('小红');
   });
 
-  it('loads 4-8 balanced shells with >=1 LIVE and >=1 BLANK and deals 2 items capped at 6', () => {
+  it('loads 2-8 shells with full 1..(total-1) live/blank spread and deals 2 items capped at 6', () => {
     const state = createInitialState('1111', 'p1', 'A');
     joinPlayer(state, 'p2', 'B');
     state.players[0].items = [
@@ -70,14 +71,17 @@ describe('Buckshot Roulette authoritative engine', () => {
       'SAW',
     ];
 
-    for (let seed = 0; seed < 30; seed += 1) {
+    let sawTwoShellRound = false;
+    let sawExtremeRatio = false;
+
+    for (let seed = 0; seed < 80; seed += 1) {
       let x = (seed + 1) * 9973;
       const rng = () => {
         x = (x * 1664525 + 1013904223) % 4294967296;
         return x / 4294967296;
       };
       enterLoadChamber(state, rng);
-      expect(state.chamber.length).toBeGreaterThanOrEqual(4);
+      expect(state.chamber.length).toBeGreaterThanOrEqual(2);
       expect(state.chamber.length).toBeLessThanOrEqual(8);
       const live = state.chamber.filter((s) => s === 'LIVE').length;
       const blank = state.chamber.filter((s) => s === 'BLANK').length;
@@ -86,6 +90,21 @@ describe('Buckshot Roulette authoritative engine', () => {
       expect(state.roundLoadSummary).toEqual({ live, blank });
       expect(state.players[0].items.length).toBeLessThanOrEqual(MAX_ITEMS);
       expect(state.players[1].items.length).toBeLessThanOrEqual(MAX_ITEMS);
+
+      if (state.chamber.length === 2) {
+        sawTwoShellRound = true;
+      }
+      if (state.chamber.length >= 4 && (live === 1 || blank === 1)) {
+        sawExtremeRatio = true;
+      }
+    }
+
+    expect(sawTwoShellRound).toBe(true);
+    expect(sawExtremeRatio).toBe(true);
+    for (let i = 0; i < 10; i += 1) {
+      const val = defaultRng();
+      expect(val).toBeGreaterThanOrEqual(0);
+      expect(val).toBeLessThan(1);
     }
   });
 

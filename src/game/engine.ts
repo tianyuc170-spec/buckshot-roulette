@@ -19,6 +19,18 @@ export const SHOT_RESULT_MS = 2000;
 
 export type RngFn = () => number;
 
+/**
+ * Default cryptographically strong uniform RNG in [0, 1), falling back to Math.random.
+ */
+export function defaultRng(): number {
+  if (typeof globalThis.crypto?.getRandomValues === 'function') {
+    const buf = new Uint32Array(1);
+    globalThis.crypto.getRandomValues(buf);
+    return buf[0] / 4294967296;
+  }
+  return Math.random();
+}
+
 export interface ActionResult {
   ok: boolean;
   error?: string;
@@ -162,13 +174,11 @@ export function setPlayerOnline(
   return true;
 }
 
-export function enterLoadChamber(state: GameState, rng: RngFn = Math.random): void {
+export function enterLoadChamber(state: GameState, rng: RngFn = defaultRng): void {
   state.roundNumber += 1;
 
-  const total = randomInt(4, 8, rng);
-  const minLive = Math.max(1, Math.floor((total - 1) / 2));
-  const maxLive = Math.min(total - 1, Math.ceil((total + 1) / 2));
-  const liveCount = randomInt(minLive, maxLive, rng);
+  const total = randomInt(2, 8, rng);
+  const liveCount = randomInt(1, total - 1, rng);
   const blankCount = total - liveCount;
 
   const shells: Shell[] = [
@@ -198,16 +208,24 @@ export function enterLoadChamber(state: GameState, rng: RngFn = Math.random): vo
   ensureCurrentTurnAlive(state);
   state.phase = 'LOAD_CHAMBER';
   emitSfx(state, 'LOAD');
+  let moodTag = '';
+  if (total === 2) {
+    moodTag = '（两发定生死！）';
+  } else if (blankCount === 1) {
+    moodTag = '（高危满膛！）';
+  } else if (liveCount === 1) {
+    moodTag = '（极限拆弹！）';
+  }
   pushEvent(
     state,
-    `🔫 第 ${state.roundNumber} 轮装弹：🔴×${liveCount}  ⚪×${blankCount}`,
+    `🔫 第 ${state.roundNumber} 轮装弹：🔴×${liveCount}  ⚪×${blankCount}${moodTag}`,
   );
 }
 
 export function startGame(
   state: GameState,
   actorId: string,
-  rng: RngFn = Math.random,
+  rng: RngFn = defaultRng,
 ): ActionResult {
   if (actorId !== state.hostId) {
     return { ok: false, error: '只有房主可以开始对局' };
@@ -255,7 +273,7 @@ export function useItem(
   actorId: string,
   itemIndex: number,
   targetId?: string,
-  rng: RngFn = Math.random,
+  rng: RngFn = defaultRng,
 ): ActionResult {
   if (state.phase !== 'PLAYING') {
     return { ok: false, error: '当前阶段不能使用道具' };
@@ -439,7 +457,7 @@ export function shoot(
 
 export function finishShotResult(
   state: GameState,
-  rng: RngFn = Math.random,
+  rng: RngFn = defaultRng,
 ): boolean {
   if (state.phase !== 'SHOT_RESULT') return false;
 
