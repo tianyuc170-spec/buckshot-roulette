@@ -60,17 +60,20 @@ export class HostSession {
   private phaseTimer: number | null = null;
   private destroyed = false;
   private attempts = 0;
+  private readonly iceServers: RTCIceServer[];
   private readonly forceRelay: boolean;
 
   constructor(
     hostId: string,
     hostName: string,
     callbacks: HostCallbacks,
+    iceServers: RTCIceServer[] = [],
     forceRelay = false,
   ) {
     this.hostId = hostId;
     this.hostName = hostName;
     this.callbacks = callbacks;
+    this.iceServers = iceServers;
     this.forceRelay = forceRelay;
     this.openPeerWithRetry();
   }
@@ -80,7 +83,9 @@ export class HostSession {
     this.attempts += 1;
     const roomCode = generateRoomCode();
     const peerId = `${PEER_ID_PREFIX}${roomCode}`;
-    const peer = new Peer(peerId, { config: createPeerConfig(this.forceRelay) });
+    const peer = new Peer(peerId, {
+      config: createPeerConfig(this.iceServers, this.forceRelay),
+    });
     this.peer = peer;
     let opened = false;
 
@@ -326,6 +331,7 @@ export class GuestSession {
   private readonly playerId: string;
   private readonly playerName: string;
   private readonly callbacks: GuestCallbacks;
+  private readonly iceServers: RTCIceServer[];
   private forceRelay: boolean;
   private connectTimer: number | null = null;
   private reconnectTimer: number | null = null;
@@ -344,12 +350,14 @@ export class GuestSession {
     playerId: string,
     playerName: string,
     callbacks: GuestCallbacks,
+    iceServers: RTCIceServer[] = [],
     forceRelay = false,
   ) {
     this.roomCode = roomCode;
     this.playerId = playerId;
     this.playerName = playerName;
     this.callbacks = callbacks;
+    this.iceServers = iceServers;
     this.forceRelay = forceRelay;
 
     document.addEventListener('visibilitychange', this.handleVisibilityChange);
@@ -416,7 +424,9 @@ export class GuestSession {
     if (this.destroyed || this.fatalStopped) return;
     this.clearTimers();
 
-    const peer = new Peer({ config: createPeerConfig(this.forceRelay) });
+    const peer = new Peer({
+      config: createPeerConfig(this.iceServers, this.forceRelay),
+    });
     this.peer = peer;
     this.updateDiagnostics('正在连接信令服务器...', null);
 
