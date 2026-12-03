@@ -6,8 +6,21 @@ import { LobbyScreen } from './components/LobbyScreen';
 import { RoomView } from './game/types';
 import { useHostGuard } from './hooks/useHostGuard';
 import {
+  buildInviteUrl,
+  clearBoundRelay,
+  clearHostTurnServers,
+  consumeInitialInviteUrl,
+  getBoundRelayRoomId,
+  getBoundRelayServersForRoom,
+  getHostCrossNetworkPreference,
+  getHostSavedTurnJson,
+  getHostSavedTurnServers,
+  mergeWithDomesticStun,
+  saveHostTurnServers,
+  setHostCrossNetworkPreference,
+} from './net/iceConfig';
+import {
   getActiveGuestRoom,
-  getInitialRoomCode,
   getPlayerId,
   getSavedName,
   saveName,
@@ -23,7 +36,8 @@ import {
 export const App: React.FC = () => {
   const playerId = useMemo(() => getPlayerId(), []);
   const initialName = useMemo(() => getSavedName(), []);
-  const initialRoomCode = useMemo(() => getInitialRoomCode(), []);
+  const inviteContext = useMemo(() => consumeInitialInviteUrl(), []);
+  const initialRoomCode = inviteContext.initialRoomCode;
 
   const [role, setRole] = useState<'none' | 'host' | 'guest'>('none');
   const [creating, setCreating] = useState(false);
@@ -33,12 +47,26 @@ export const App: React.FC = () => {
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [diagnostics, setDiagnostics] = useState<GuestDiagnostics | null>(null);
   const [forceRelay, setForceRelay] = useState(false);
+  const [hostHasTurn, setHostHasTurn] = useState<boolean>(
+    () => getHostSavedTurnServers() !== null,
+  );
+  const [hostSavedTurnJson, setHostSavedTurnJson] = useState<string>(() =>
+    getHostSavedTurnJson(),
+  );
+  const [crossNetworkEnabled, setCrossNetworkEnabled] = useState<boolean>(
+    () => getHostCrossNetworkPreference() && getHostSavedTurnServers() !== null,
+  );
+  const [boundRelayRoom, setBoundRelayRoom] = useState<string | null>(() =>
+    getBoundRelayRoomId(),
+  );
+  const [roomUsesRelay, setRoomUsesRelay] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [muted, setMuted] = useState<boolean>(() => soundEngine.isMuted());
   const [hitFx, setHitFx] = useState(false);
 
   const hostRef = useRef<HostSession | null>(null);
   const guestRef = useRef<GuestSession | null>(null);
+  const hostShareRelayRef = useRef<RTCIceServer[] | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const hitFxTimerRef = useRef<number | null>(null);
   const lastSfxSeqRef = useRef<number | null>(null);
@@ -96,19 +124,27 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('pointerdown', unlock);
   }, []);
 
-  const teardownSession = useCallback(() => {
+  const cleanupConnectionsOnly = useCallback(() => {
     hostRef.current?.destroy();
     hostRef.current = null;
     guestRef.current?.destroy();
     guestRef.current = null;
+    hostShareRelayRef.current = null;
     setActiveGuestRoom(playerId, null);
     setRole('none');
     setCreating(false);
     setView(null);
     setStatusMessage(null);
     setDiagnostics(null);
+    setRoomUsesRelay(false);
     lastSfxSeqRef.current = null;
   }, [playerId]);
+
+  const teardownSession = useCallback(() => {
+    clearBoundRelay();
+    setBoundRelayRoom(null);
+    cleanupConnectionsOnly();
+  }, [cleanupConnectionsOnly]);
 
   useEffect(() => {
     return () => {
@@ -123,12 +159,55 @@ export const App: React.FC = () => {
     role === 'host' && view !== null && view.phase !== 'LOBBY';
   useHostGuard(inActiveGame);
 
+  const handleToggleCrossNetwork = (enabled: boolean) => {
+    setCrossNetworkEnabled(enabled);
+    setHostCrossNetworkPreference(enabled);
+  };
+
+  const handleSaveHostTurn = (servers: RTCIceServer[]) => {
+    saveHostTurnServers(servers);
+    setHostHasTurn(true);
+    setHostSavedTurnJson(JSON.stringify(servers, null, 2));
+    setCrossNetworkEnabled(true);
+    setHostCrossNetworkPreference(true);
+    showToast('已保存本机跨网中继配置');
+  };
+
+  const handleClearHostTurn = () => {
+    clearHostTurnServers();
+    setHostHasTurn(false);
+    setHostSavedTurnJson('');
+    setCrossNetworkEnabled(false);
+    setHostCrossNetworkPreference(false);
+    showToast('已清空本机跨网中继配置');
+  };
+
+  const handleRoomCodeChange = (nextCode: string) => {
+    if (boundRelayRoom && nextCode !== boundRelayRoom) {
+      clearBoundRelay();
+      setBoundRelayRoom(null);
+    }
+  };
+
   const handleCreateRoom = (name: string) => {
     soundEngine.unlock();
     saveName(name);
+    // 严格隔离：点击创建房间立即清除任何临时客机中继，仅读取本机 localStorage
     teardownSession();
+
+    const ownTurnServers = getHostSavedTurnServers();
+    const useCrossNetwork =
+      crossNetworkEnabled && ownTurnServers !== null && ownTurnServers.length > 0;
+    const hostIceServers =
+      useCrossNetwork && ownTurnServers
+        ? mergeWithDomesticStun(ownTurnServers)
+        : [];
+    hostShareRelayRef.current =
+      useCrossNetwork && ownTurnServers ? ownTurnServers : null;
+
     setCreating(true);
     setRole('host');
+    setRoomUsesRelay(useCrossNetwork);
 
     hostRef.current = new HostSession(
       playerId,
@@ -147,7 +226,8 @@ export const App: React.FC = () => {
           showToast(msg);
         },
       },
-      forceRelay,
+      hostIceServers,
+      false,
     );
   };
 
@@ -155,12 +235,27 @@ export const App: React.FC = () => {
     (name: string, roomCode: string) => {
       soundEngine.unlock();
       saveName(name);
-      teardownSession();
+      // 仅允许加入 boundRoomId 这一个房间时读取，不匹配会自动清空内存配置
+      const boundServers = getBoundRelayServersForRoom(
+        roomCode,
+        inviteContext.forceLanFromUrl,
+      );
+      cleanupConnectionsOnly();
+      setBoundRelayRoom(getBoundRelayRoomId());
+
+      const guestIceServers = boundServers ?? [];
+      const useRelay = guestIceServers.length > 0;
       setActiveGuestRoom(playerId, roomCode);
       setRole('guest');
       setConnectionStatus('connecting');
       setStatusMessage(null);
-      setDiagnostics({ stage: '正在连接信令服务器...', iceState: null });
+      setRoomUsesRelay(useRelay);
+      setDiagnostics({
+        stage: useRelay
+          ? '正在连接信令服务器...'
+          : '局域网模式：正在连接信令服务器...',
+        iceState: null,
+      });
 
       guestRef.current = new GuestSession(
         roomCode,
@@ -181,10 +276,19 @@ export const App: React.FC = () => {
             showToast(msg);
           },
         },
-        forceRelay,
+        guestIceServers,
+        useRelay && forceRelay,
       );
     },
-    [forceRelay, handleIncomingView, playerId, showToast, teardownSession],
+    [
+      cleanupConnectionsOnly,
+      forceRelay,
+      handleIncomingView,
+      inviteContext.forceLanFromUrl,
+      playerId,
+      showToast,
+      teardownSession,
+    ],
   );
 
   // Auto-reconnect guest if they refreshed mid-session
@@ -199,10 +303,20 @@ export const App: React.FC = () => {
 
   const handleCopyInvite = async () => {
     if (!view) return;
-    const url = `${window.location.origin}${window.location.pathname}?room=${view.roomCode}`;
+    const shareRelay = role === 'host' ? hostShareRelayRef.current : null;
+    const url = buildInviteUrl(
+      window.location.origin,
+      window.location.pathname,
+      view.roomCode,
+      shareRelay,
+    );
     try {
       await navigator.clipboard.writeText(url);
-      showToast(`已复制邀请链接（房号 ${view.roomCode}）`);
+      showToast(
+        shareRelay
+          ? `已复制跨网邀请链接（房号 ${view.roomCode}）`
+          : `已复制局域网邀请链接（房号 ${view.roomCode}）`,
+      );
     } catch {
       showToast(`房号 ${view.roomCode}（请手动分享链接）`);
     }
@@ -240,10 +354,18 @@ export const App: React.FC = () => {
           statusMessage={statusMessage}
           diagnostics={diagnostics}
           forceRelay={forceRelay}
+          hostHasTurn={hostHasTurn}
+          hostSavedTurnJson={hostSavedTurnJson}
+          crossNetworkEnabled={crossNetworkEnabled}
+          boundRelayRoom={boundRelayRoom}
           creating={creating}
           muted={muted}
           onToggleMute={handleToggleMute}
           onChangeForceRelay={setForceRelay}
+          onToggleCrossNetwork={handleToggleCrossNetwork}
+          onSaveHostTurn={handleSaveHostTurn}
+          onClearHostTurn={handleClearHostTurn}
+          onRoomCodeChange={handleRoomCodeChange}
           onCreateRoom={handleCreateRoom}
           onJoinRoom={handleJoinRoom}
           onRetryJoin={() => guestRef.current?.retry(forceRelay)}
@@ -253,6 +375,7 @@ export const App: React.FC = () => {
         <LobbyScreen
           view={view}
           isHost={role === 'host'}
+          roomUsesRelay={roomUsesRelay}
           muted={muted}
           onToggleMute={handleToggleMute}
           onCopyInvite={() => void handleCopyInvite()}
