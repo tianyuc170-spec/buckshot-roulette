@@ -5,6 +5,7 @@ import { RoomView } from '../game/types';
 interface LobbyScreenProps {
   view: RoomView;
   isHost: boolean;
+  roomUsesRelay: boolean;
   muted: boolean;
   onToggleMute: () => void;
   onCopyInvite: () => void;
@@ -15,6 +16,7 @@ interface LobbyScreenProps {
 export const LobbyScreen: React.FC<LobbyScreenProps> = ({
   view,
   isHost,
+  roomUsesRelay,
   muted,
   onToggleMute,
   onCopyInvite,
@@ -42,7 +44,9 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
       <div className="card-panel">
         <div className="lobby-code-bar">
           <div>
-            <div className="field-label">房间号</div>
+            <div className="field-label">
+              房间号 · {roomUsesRelay ? '🌐 跨网中继' : '🏠 仅局域网'}
+            </div>
             <div className="lobby-code">{view.roomCode}</div>
           </div>
           <button type="button" className="btn-amber btn-sm" onClick={onCopyInvite}>
