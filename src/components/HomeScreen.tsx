@@ -5,6 +5,7 @@ import { ConnectionStatus, GuestDiagnostics } from '../net/p2p';
 interface HomeScreenProps {
   initialName: string;
   initialRoomCode: string;
+  forceLanFromUrl: boolean;
   joiningStatus: ConnectionStatus | null;
   statusMessage: string | null;
   diagnostics: GuestDiagnostics | null;
@@ -12,7 +13,6 @@ interface HomeScreenProps {
   hostHasTurn: boolean;
   hostSavedTurnJson: string;
   crossNetworkEnabled: boolean;
-  boundRelayRoom: string | null;
   creating: boolean;
   muted: boolean;
   onToggleMute: () => void;
@@ -20,7 +20,6 @@ interface HomeScreenProps {
   onToggleCrossNetwork: (enabled: boolean) => void;
   onSaveHostTurn: (servers: RTCIceServer[]) => void;
   onClearHostTurn: () => void;
-  onRoomCodeChange: (nextCode: string) => void;
   onCreateRoom: (name: string) => void;
   onJoinRoom: (name: string, roomCode: string) => void;
   onRetryJoin: () => void;
@@ -30,6 +29,7 @@ interface HomeScreenProps {
 export const HomeScreen: React.FC<HomeScreenProps> = ({
   initialName,
   initialRoomCode,
+  forceLanFromUrl,
   joiningStatus,
   statusMessage,
   diagnostics,
@@ -37,7 +37,6 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   hostHasTurn,
   hostSavedTurnJson,
   crossNetworkEnabled,
-  boundRelayRoom,
   creating,
   muted,
   onToggleMute,
@@ -45,7 +44,6 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   onToggleCrossNetwork,
   onSaveHostTurn,
   onClearHostTurn,
-  onRoomCodeChange,
   onCreateRoom,
   onJoinRoom,
   onRetryJoin,
@@ -63,8 +61,6 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
   const normalizedName = name.trim() || '玩家';
   const effectiveCrossNetwork = crossNetworkEnabled && hostHasTurn;
-  const hasBoundRelayForCurrentCode =
-    Boolean(boundRelayRoom) && roomCode === boundRelayRoom;
 
   const handleSaveTurn = () => {
     const res = parseIceServersInput(turnDraft);
@@ -147,6 +143,18 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           </span>
         </label>
 
+        {effectiveCrossNetwork && (
+          <label className="relay-toggle">
+            <input
+              type="checkbox"
+              checked={forceRelay}
+              onChange={(e) => onChangeForceRelay(e.target.checked)}
+              disabled={busy}
+            />
+            <span>网络受限时强制走中继（Relay）</span>
+          </label>
+        )}
+
         <button
           type="button"
           className="btn-primary"
@@ -213,7 +221,6 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             onChange={(e) => {
               const cleaned = e.target.value.replace(/\D/g, '').slice(0, 4);
               setRoomCode(cleaned);
-              onRoomCodeChange(cleaned);
             }}
             disabled={busy}
           />
@@ -226,7 +233,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           </button>
         </form>
 
-        {hasBoundRelayForCurrentCode ? (
+        {forceLanFromUrl ? (
+          <div className="diag-line">
+            🏠 局域网邀请链接：仅使用本地直连
+          </div>
+        ) : hostHasTurn ? (
           <label className="relay-toggle">
             <input
               type="checkbox"
@@ -234,11 +245,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               onChange={(e) => onChangeForceRelay(e.target.checked)}
               disabled={busy}
             />
-            <span>网络受限时强制走中继（Relay · 仅本次生效）</span>
+            <span>网络受限时强制走中继（Relay）</span>
           </label>
         ) : (
           <div className="diag-line">
-            🏠 当前加入模式：仅局域网直连（无中继凭据）
+            🌐 跨网模式已就绪（公共 STUN 对接房主中继）
           </div>
         )}
 
