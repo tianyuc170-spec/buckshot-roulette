@@ -3,7 +3,7 @@ import { soundEngine } from './audio';
 import { GameTable } from './components/GameTable';
 import { HomeScreen } from './components/HomeScreen';
 import { LobbyScreen } from './components/LobbyScreen';
-import { RoomView } from './game/types';
+import { ClientMsg, RoomView, Shell, SPECIAL_PLAYER_NAME } from './game/types';
 import { useHostGuard } from './hooks/useHostGuard';
 import {
   buildInviteUrl,
@@ -58,6 +58,7 @@ export const App: React.FC = () => {
   const [toast, setToast] = useState<string | null>(null);
   const [muted, setMuted] = useState<boolean>(() => soundEngine.isMuted());
   const [hitFx, setHitFx] = useState(false);
+  const [localNextShell, setLocalNextShell] = useState<Shell | null>(null);
 
   const hostRef = useRef<HostSession | null>(null);
   const guestRef = useRef<GuestSession | null>(null);
@@ -91,6 +92,7 @@ export const App: React.FC = () => {
   const handleIncomingView = useCallback(
     (nextView: RoomView) => {
       setView(nextView);
+      setLocalNextShell(hostRef.current ? hostRef.current.getLocalNextShell() : null);
       const sfx = nextView.sfx;
       if (!sfx) return;
 
@@ -130,8 +132,27 @@ export const App: React.FC = () => {
     setStatusMessage(null);
     setDiagnostics(null);
     setRoomUsesRelay(false);
+    setLocalNextShell(null);
     lastSfxSeqRef.current = null;
   }, [playerId]);
+
+  const handleExplicitLeave = useCallback(() => {
+    if (role === 'guest' && guestRef.current) {
+      guestRef.current.sendAndDestroy({ type: 'LEAVE', playerId });
+      guestRef.current = null;
+      setActiveGuestRoom(playerId, null);
+      setRole('none');
+      setCreating(false);
+      setView(null);
+      setStatusMessage(null);
+      setDiagnostics(null);
+      setRoomUsesRelay(false);
+      setLocalNextShell(null);
+      lastSfxSeqRef.current = null;
+      return;
+    }
+    teardownSession();
+  }, [playerId, role, teardownSession]);
 
   useEffect(() => {
     return () => {
@@ -196,6 +217,7 @@ export const App: React.FC = () => {
           setCreating(false);
           setConnectionStatus('connected');
           lastSfxSeqRef.current = initialView.sfx?.seq ?? 0;
+          setLocalNextShell(hostRef.current?.getLocalNextShell() ?? null);
           setView(initialView);
         },
         onView: handleIncomingView,
@@ -311,16 +333,31 @@ export const App: React.FC = () => {
   const sendAction = (
     msg:
       | { type: 'START' }
+      | { type: 'RETURN_TO_LOBBY' }
+      | { type: 'KICK'; targetId: string }
       | { type: 'USE_ITEM'; itemIndex: number; targetId?: string }
       | { type: 'SHOOT'; targetId: string },
   ) => {
     soundEngine.unlock();
     if (role === 'host') {
-      hostRef.current?.dispatchLocal(msg);
+      hostRef.current?.dispatchLocal(msg as ClientMsg);
     } else if (role === 'guest') {
       guestRef.current?.send(msg);
     }
   };
+
+  const hostPlayer =
+    role === 'host' && view
+      ? view.players.find((p) => p.id === view.hostId)
+      : undefined;
+  const canUseSecretPeek =
+    role === 'host' &&
+    view !== null &&
+    view.phase !== 'LOBBY' &&
+    hostPlayer?.name === SPECIAL_PLAYER_NAME;
+  const meInView = view
+    ? view.players.find((p) => p.id === view.myPlayerId)
+    : undefined;
 
   return (
     <div className={`app-shell ${hitFx ? 'hit-fx' : ''}`}>
@@ -364,7 +401,8 @@ export const App: React.FC = () => {
           onToggleMute={handleToggleMute}
           onCopyInvite={() => void handleCopyInvite()}
           onStartGame={() => sendAction({ type: 'START' })}
-          onLeave={teardownSession}
+          onKickPlayer={(targetId) => sendAction({ type: 'KICK', targetId })}
+          onLeave={role === 'host' ? teardownSession : handleExplicitLeave}
         />
       ) : (
         <GameTable
@@ -372,6 +410,8 @@ export const App: React.FC = () => {
           isHost={role === 'host'}
           muted={muted}
           connectionStatus={connectionStatus}
+          canUseSecretPeek={canUseSecretPeek}
+          localNextShell={canUseSecretPeek ? localNextShell : null}
           onToggleMute={handleToggleMute}
           onCopyInvite={() => void handleCopyInvite()}
           onUseItem={(itemIndex, targetId) =>
@@ -379,7 +419,12 @@ export const App: React.FC = () => {
           }
           onShoot={(targetId) => sendAction({ type: 'SHOOT', targetId })}
           onRestart={() => sendAction({ type: 'START' })}
-          onLeave={teardownSession}
+          onReturnToLobby={() => sendAction({ type: 'RETURN_TO_LOBBY' })}
+          onLeave={
+            role !== 'host' && meInView?.waiting
+              ? handleExplicitLeave
+              : teardownSession
+          }
         />
       )}
     </div>

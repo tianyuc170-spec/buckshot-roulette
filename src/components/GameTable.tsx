@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { MAX_ITEMS } from '../game/engine';
-import { ITEM_META, ItemType, Player, RoomView } from '../game/types';
+import { ITEM_META, ItemType, Player, RoomView, Shell } from '../game/types';
 import { ConnectionStatus } from '../net/p2p';
 
 interface GameTableProps {
@@ -8,11 +8,14 @@ interface GameTableProps {
   isHost: boolean;
   muted: boolean;
   connectionStatus: ConnectionStatus;
+  canUseSecretPeek: boolean;
+  localNextShell: Shell | null;
   onToggleMute: () => void;
   onCopyInvite: () => void;
   onUseItem: (itemIndex: number, targetId?: string) => void;
   onShoot: (targetId: string) => void;
   onRestart: () => void;
+  onReturnToLobby: () => void;
   onLeave: () => void;
 }
 
@@ -41,25 +44,35 @@ export const GameTable: React.FC<GameTableProps> = ({
   isHost,
   muted,
   connectionStatus,
+  canUseSecretPeek,
+  localNextShell,
   onToggleMute,
   onCopyInvite,
   onUseItem,
   onShoot,
   onRestart,
+  onReturnToLobby,
   onLeave,
 }) => {
   const [selectedSlot, setSelectedSlot] = useState<number | null>(null);
   const [targetMode, setTargetMode] = useState<TargetMode>(null);
+  const [confirmReturnOpen, setConfirmReturnOpen] = useState(false);
+  const [secretPeekOn, setSecretPeekOn] = useState(false);
 
   const me = view.players.find((p) => p.id === view.myPlayerId);
-  const opponents = view.players.filter((p) => p.id !== view.myPlayerId);
+  const isWaiting = Boolean(me?.waiting);
+  const waitingPlayers = view.players.filter((p) => p.waiting);
+  const opponents = view.players.filter(
+    (p) => !p.waiting && p.id !== view.myPlayerId,
+  );
   const aliveOpponents = opponents.filter((p) => p.alive);
   const uncuffedOpponents = aliveOpponents.filter((p) => !p.cuffed);
 
   const isMyTurn =
     view.phase === 'PLAYING' &&
     view.currentTurnId === view.myPlayerId &&
-    Boolean(me?.alive);
+    Boolean(me?.alive) &&
+    !isWaiting;
 
   const turnPlayer = view.players.find((p) => p.id === view.currentTurnId);
   const winner = view.players.find((p) => p.id === view.winnerId);
@@ -70,6 +83,18 @@ export const GameTable: React.FC<GameTableProps> = ({
       setTargetMode(null);
     }
   }, [isMyTurn, view.phase, view.chamberRemaining]);
+
+  useEffect(() => {
+    if (view.phase === 'OVER' || view.phase === 'LOBBY') {
+      setConfirmReturnOpen(false);
+    }
+  }, [view.phase]);
+
+  useEffect(() => {
+    if (!canUseSecretPeek) {
+      setSecretPeekOn(false);
+    }
+  }, [canUseSecretPeek]);
 
   const canUseItemType = (item: ItemType): { ok: boolean; reason?: string } => {
     if (!isMyTurn || !me) return { ok: false, reason: '非你的回合' };
@@ -177,8 +202,23 @@ export const GameTable: React.FC<GameTableProps> = ({
           {!isHost && connectionStatus === 'reconnecting' && (
             <span className="pill pill-warn">正在重连房主...</span>
           )}
+          {waitingPlayers.length > 0 && (
+            <span className="pill pill-waiting">
+              👀 候场: {waitingPlayers.map((p) => p.name).join('、')}
+            </span>
+          )}
         </div>
         <div className="utility-right">
+          {canUseSecretPeek && (
+            <button
+              type="button"
+              className={`secret-dot-btn ${secretPeekOn ? 'on' : ''}`}
+              onClick={() => setSecretPeekOn((prev) => !prev)}
+              aria-label="状态辅助开关"
+            >
+              <span className="secret-dot" />
+            </button>
+          )}
           <button
             type="button"
             className="pill"
@@ -187,8 +227,17 @@ export const GameTable: React.FC<GameTableProps> = ({
           >
             {muted ? '🔇' : '🔊'}
           </button>
+          {isHost && view.phase !== 'OVER' && (
+            <button
+              type="button"
+              className="pill pill-subtle"
+              onClick={() => setConfirmReturnOpen(true)}
+            >
+              返回大厅
+            </button>
+          )}
           <button type="button" className="pill" onClick={onLeave}>
-            退出
+            {!isHost && isWaiting ? '退出房间' : '退出'}
           </button>
         </div>
       </div>
@@ -305,10 +354,34 @@ export const GameTable: React.FC<GameTableProps> = ({
             </div>
           ))}
         </div>
+
+        {canUseSecretPeek && secretPeekOn && localNextShell && (
+          <span className="secret-shell-corner" aria-hidden="true">
+            {localNextShell === 'LIVE' ? '🔴' : '⚪'}
+          </span>
+        )}
       </div>
 
       {/* Bottom self area */}
-      <div className={`self-panel ${isMyTurn ? 'my-turn' : ''}`}>
+      {isWaiting ? (
+        <div className="self-panel">
+          <div className="self-header">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <strong style={{ fontSize: 14 }}>{me?.name ?? '我'}</strong>
+            </div>
+            <span className="turn-tag">👀 观战席</span>
+          </div>
+          <div className="waiting-notice-bar">
+            <span>观战候场中 · 下一局或房主返回大厅后自动加入</span>
+            {!isHost && (
+              <button type="button" className="btn-ghost btn-sm" onClick={onLeave}>
+                退出房间
+              </button>
+            )}
+          </div>
+        </div>
+      ) : (
+        <div className={`self-panel ${isMyTurn ? 'my-turn' : ''}`}>
         <div className="self-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <strong style={{ fontSize: 14 }}>
@@ -435,6 +508,38 @@ export const GameTable: React.FC<GameTableProps> = ({
           </button>
         </div>
       </div>
+      )}
+
+      {/* Confirm return to lobby modal */}
+      {confirmReturnOpen && isHost && view.phase !== 'OVER' && (
+        <div className="modal-backdrop">
+          <div className="modal-card">
+            <h3 style={{ margin: 0, fontSize: 18 }}>确认返回组队大厅？</h3>
+            <div style={{ fontSize: 13, color: 'var(--muted)' }}>
+              将清空当前对局进度并保持房间号与 P2P 连接不断开，所有玩家同步返回大厅。
+            </div>
+            <div className="modal-actions-row">
+              <button
+                type="button"
+                className="btn-ghost"
+                onClick={() => setConfirmReturnOpen(false)}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="btn-amber"
+                onClick={() => {
+                  setConfirmReturnOpen(false);
+                  onReturnToLobby();
+                }}
+              >
+                确认返回
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* OVER modal */}
       {view.phase === 'OVER' && (
@@ -452,16 +557,21 @@ export const GameTable: React.FC<GameTableProps> = ({
               {view.lastEventText}
             </div>
             {isHost ? (
-              <button type="button" className="btn-primary" onClick={onRestart}>
-                🔄 再来一局
-              </button>
+              <div className="modal-actions-row">
+                <button type="button" className="btn-primary" onClick={onRestart}>
+                  🔄 再来一局
+                </button>
+                <button type="button" className="btn-ghost" onClick={onReturnToLobby}>
+                  返回大厅
+                </button>
+              </div>
             ) : (
               <div style={{ fontSize: 13, color: 'var(--muted)' }}>
                 等待房主点击“再来一局”...
               </div>
             )}
             <button type="button" className="btn-ghost" onClick={onLeave}>
-              离开房间
+              {!isHost && isWaiting ? '退出房间' : '离开房间'}
             </button>
           </div>
         </div>

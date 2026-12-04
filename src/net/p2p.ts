@@ -6,14 +6,17 @@ import {
   finishLoadChamber,
   finishShotResult,
   joinPlayer,
+  kickPlayer,
+  leavePlayer,
   LOAD_CHAMBER_MS,
+  returnToLobby,
   setPlayerOnline,
   shoot,
   SHOT_RESULT_MS,
   startGame,
   useItem,
 } from '../game/engine';
-import { ClientMsg, GameState, HostMsg, RoomView } from '../game/types';
+import { ClientMsg, GameState, HostMsg, RoomView, Shell } from '../game/types';
 import { createPeerConfig } from './iceConfig';
 
 export const PEER_ID_PREFIX = 'buckshot-v1-';
@@ -199,12 +202,38 @@ export class HostSession {
     });
   }
 
+  getLocalNextShell(): Shell | null {
+    if (!this.state) return null;
+    return this.state.chamber[0] ?? null;
+  }
+
   dispatchLocal(msg: ClientMsg): void {
     if (this.destroyed || !this.state) return;
     const res = this.applyAction(this.hostId, msg);
     if (!res.ok && res.error) {
       this.callbacks.onToast(res.error);
     }
+  }
+
+  private closePlayerConnection(playerId: string, fatalMessage?: string): void {
+    const conn = this.connections.get(playerId);
+    if (!conn) return;
+    this.connections.delete(playerId);
+    this.connToPlayer.delete(conn);
+    if (fatalMessage) {
+      this.sendToConn(conn, {
+        type: 'ERROR',
+        message: fatalMessage,
+        fatal: true,
+      });
+    }
+    window.setTimeout(() => {
+      try {
+        conn.close();
+      } catch {
+        // ignore
+      }
+    }, 150);
   }
 
   private applyAction(actorId: string, msg: ClientMsg): ActionResult {
@@ -215,6 +244,25 @@ export class HostSession {
     switch (msg.type) {
       case 'START':
         res = startGame(this.state, actorId);
+        break;
+      case 'RETURN_TO_LOBBY':
+        res = returnToLobby(this.state, actorId);
+        if (res.ok) {
+          // Clear pending phase timers immediately before broadcasting LOBBY
+          this.clearPhaseTimer();
+        }
+        break;
+      case 'KICK':
+        res = kickPlayer(this.state, actorId, msg.targetId);
+        if (res.ok) {
+          this.closePlayerConnection(msg.targetId, '你已被房主移出房间');
+        }
+        break;
+      case 'LEAVE':
+        res = leavePlayer(this.state, actorId, msg.playerId);
+        if (res.ok) {
+          this.closePlayerConnection(msg.playerId);
+        }
         break;
       case 'USE_ITEM':
         res = useItem(this.state, actorId, msg.itemIndex, msg.targetId);
@@ -551,6 +599,29 @@ export class GuestSession {
       this.conn.send(msg);
     } catch {
       this.callbacks.onToast('发送操作失败，请重试');
+    }
+  }
+
+  sendAndDestroy(msg: ClientMsg): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    this.fatalStopped = true;
+    document.removeEventListener('visibilitychange', this.handleVisibilityChange);
+    this.clearTimers();
+    this.detachIceListener?.();
+    this.detachIceListener = null;
+
+    if (this.conn && this.conn.open) {
+      try {
+        this.conn.send(msg);
+      } catch {
+        // ignore send errors during teardown
+      }
+      window.setTimeout(() => {
+        this.cleanupConnectionOnly();
+      }, 150);
+    } else {
+      this.cleanupConnectionOnly();
     }
   }
 

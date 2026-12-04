@@ -1,3 +1,5 @@
+export const SPECIAL_PLAYER_NAME = 'x';
+
 export type Phase = 'LOBBY' | 'LOAD_CHAMBER' | 'PLAYING' | 'SHOT_RESULT' | 'OVER';
 
 export type Shell = 'LIVE' | 'BLANK';
@@ -22,6 +24,7 @@ export interface Player {
   name: string;
   alive: boolean;
   online: boolean;
+  waiting: boolean;
   hp: number;
   maxHp: number;
   cuffed: boolean;
@@ -83,6 +86,9 @@ export interface RoomView {
 export type ClientMsg =
   | { type: 'JOIN'; playerId: string; name: string }
   | { type: 'START' }
+  | { type: 'RETURN_TO_LOBBY' }
+  | { type: 'KICK'; targetId: string }
+  | { type: 'LEAVE'; playerId: string }
   | { type: 'USE_ITEM'; itemIndex: number; targetId?: string }
   | { type: 'SHOOT'; targetId: string };
 

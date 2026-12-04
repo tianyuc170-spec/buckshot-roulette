@@ -7,13 +7,16 @@ import {
   finishLoadChamber,
   finishShotResult,
   joinPlayer,
+  kickPlayer,
+  leavePlayer,
   MAX_ITEMS,
+  returnToLobby,
   setPlayerOnline,
   shoot,
   startGame,
   useItem,
 } from './engine';
-import { GameState } from './types';
+import { GameState, SPECIAL_PLAYER_NAME } from './types';
 
 function makePlayingTwoPlayerState(chamber: ('LIVE' | 'BLANK')[] = ['LIVE', 'BLANK']): GameState {
   const state = createInitialState('1234', 'p1', '房主');
@@ -48,7 +51,7 @@ describe('Buckshot Roulette authoritative engine', () => {
 
     expect(joinPlayer(state, 'stranger', '路人')).toEqual({
       ok: false,
-      error: '对局已开始，无法加入新玩家',
+      error: '房间人数已满（最多 4 人）',
       fatal: true,
     });
 
@@ -249,5 +252,108 @@ describe('Buckshot Roulette authoritative engine', () => {
     expect(state.phase).toBe('LOAD_CHAMBER');
     expect(state.winnerId).toBeNull();
     expect(state.players.every((p) => p.alive && p.hp === 4 && !p.cuffed)).toBe(true);
+  });
+
+  it('allows mid-game join as waiting spectator, isolates from gameplay & win check, and promotes on restart or returnToLobby', () => {
+    const state = makePlayingTwoPlayerState(['LIVE', 'BLANK']);
+    state.players[0].items = ['MAGNIFIER', 'HANDCUFFS'];
+    state.players[1].hp = 1;
+
+    // 3rd player joins mid-game
+    expect(joinPlayer(state, 'p3', '观战者').ok).toBe(true);
+    const p3 = state.players.find((p) => p.id === 'p3');
+    expect(p3?.waiting).toBe(true);
+    expect(p3?.items).toEqual([]);
+
+    // 4th player joins mid-game, 5th rejected
+    expect(joinPlayer(state, 'p4', '观战2').ok).toBe(true);
+    expect(joinPlayer(state, 'p5', '第五人')).toEqual({
+      ok: false,
+      error: '房间人数已满（最多 4 人）',
+      fatal: true,
+    });
+
+    // Spectator cannot act or be targeted, and cannot see privatePeek
+    expect(useItem(state, 'p1', 0).ok).toBe(true); // MAGNIFIER
+    expect(buildRoomView(state, 'p1').myPeek).toBe('LIVE');
+    const spectatorView = buildRoomView(state, 'p3');
+    expect(spectatorView.myPeek).toBeNull();
+    expect('debugChamber' in spectatorView).toBe(false);
+    expect('chamber' in spectatorView).toBe(false);
+
+    // HANDCUFFS auto-targets p2 (only 1 non-waiting opponent), never p3/p4
+    expect(useItem(state, 'p1', 0).ok).toBe(true);
+    expect(state.players[1].cuffed).toBe(true);
+    expect(p3?.cuffed).toBe(false);
+
+    // Cannot shoot spectator
+    expect(shoot(state, 'p1', 'p3').ok).toBe(false);
+
+    // Eliminating p2 ends game even though p3/p4 are waiting
+    expect(shoot(state, 'p1', 'p2').ok).toBe(true);
+    finishShotResult(state);
+    expect(state.phase).toBe('OVER');
+    expect(state.winnerId).toBe('p1');
+
+    // Restart promotes waiting spectators into active players and deals items
+    expect(startGame(state, 'p1', () => 0.25).ok).toBe(true);
+    expect(state.phase).toBe('LOAD_CHAMBER');
+    expect(state.players.every((p) => !p.waiting && p.alive && p.items.length === 2)).toBe(true);
+  });
+
+  it('resets state cleanly on returnToLobby while keeping players and roomCode', () => {
+    const state = makePlayingTwoPlayerState(['LIVE', 'BLANK']);
+    joinPlayer(state, 'p3', '观战');
+    state.players[0].items = ['MAGNIFIER', 'SAW'];
+    useItem(state, 'p1', 0);
+    useItem(state, 'p1', 0);
+    state.players[1].hp = 1;
+    state.players[1].cuffed = true;
+
+    expect(returnToLobby(state, 'p2').ok).toBe(false);
+    expect(returnToLobby(state, 'p1').ok).toBe(true);
+
+    expect(state.phase).toBe('LOBBY');
+    expect(state.roomCode).toBe('1234');
+    expect(state.chamber).toEqual([]);
+    expect(state.sawedOff).toBe(false);
+    expect(state.cuffsUsedThisTurn).toBe(false);
+    expect(state.privatePeek).toEqual({});
+    expect(state.lastShot).toBeNull();
+    expect(state.winnerId).toBeNull();
+    expect(state.roundNumber).toBe(0);
+    expect(state.players).toHaveLength(3);
+    expect(
+      state.players.every(
+        (p) => p.alive && !p.waiting && p.hp === 4 && !p.cuffed && p.items.length === 0,
+      ),
+    ).toBe(true);
+    expect(buildRoomView(state, 'p1').myPeek).toBeNull();
+  });
+
+  it('supports host kick in LOBBY and non-host leave in LOBBY or waiting state', () => {
+    expect(SPECIAL_PLAYER_NAME).toBe('x');
+    const state = createInitialState('9999', 'h1', 'x');
+    joinPlayer(state, 'p2', '乙');
+    joinPlayer(state, 'p3', '丙');
+
+    expect(kickPlayer(state, 'p2', 'p3').ok).toBe(false);
+    expect(kickPlayer(state, 'h1', 'h1').ok).toBe(false);
+    expect(kickPlayer(state, 'h1', 'p3').ok).toBe(true);
+    expect(state.players.map((p) => p.id)).toEqual(['h1', 'p2']);
+
+    expect(leavePlayer(state, 'p2', 'h1').ok).toBe(false);
+    expect(leavePlayer(state, 'h1', 'h1').ok).toBe(false);
+    expect(leavePlayer(state, 'p2', 'p2').ok).toBe(true);
+    expect(state.players.map((p) => p.id)).toEqual(['h1']);
+
+    // Re-add p2, start game, add p4 mid-game as spectator, p4 leaves cleanly
+    joinPlayer(state, 'p2', '乙');
+    startGame(state, 'h1', () => 0.2);
+    finishLoadChamber(state);
+    joinPlayer(state, 'p4', '观战丁');
+    expect(leavePlayer(state, 'p2', 'p2').ok).toBe(false); // active player cannot LEAVE mid-game
+    expect(leavePlayer(state, 'p4', 'p4').ok).toBe(true);
+    expect(state.players.map((p) => p.id)).toEqual(['h1', 'p2']);
   });
 });

@@ -414,6 +414,20 @@ button:disabled {
   background: var(--surface-2);
   border: 1px solid var(--border);
   font-size: 14px;
+  gap: 8px;
+}
+
+.seat-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.btn-xs {
+  padding: 3px 8px;
+  font-size: 11px;
+  border-radius: 7px;
 }
 
 .seat-empty {
@@ -460,6 +474,7 @@ button:disabled {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 6px;
   flex-shrink: 0;
   font-size: 12px;
@@ -471,6 +486,7 @@ button:disabled {
   align-items: center;
   gap: 6px;
   min-width: 0;
+  flex-wrap: wrap;
 }
 
 .pill {
@@ -491,6 +507,45 @@ button:disabled {
 .pill-warn {
   border-color: rgba(230, 57, 70, 0.6);
   color: #fca5a5;
+}
+
+.pill-waiting {
+  border-color: rgba(96, 165, 250, 0.5);
+  color: #93c5fd;
+  background: rgba(59, 130, 246, 0.12);
+}
+
+.pill-subtle {
+  color: var(--muted);
+  border-color: rgba(139, 149, 167, 0.35);
+}
+
+.secret-dot-btn {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.45;
+}
+
+.secret-dot-btn.on {
+  opacity: 0.85;
+}
+
+.secret-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.35);
+  transition: background 0.15s ease, transform 0.15s ease;
+}
+
+.secret-dot-btn.on .secret-dot {
+  background: rgba(245, 158, 11, 0.85);
 }
 
 .opponents-row {
@@ -577,6 +632,7 @@ button:disabled {
 
 /* Center table */
 .center-table {
+  position: relative;
   flex: 1;
   min-height: 0;
   background: radial-gradient(circle at 50% 40%, #1a202c 0%, #11141b 100%);
@@ -692,6 +748,30 @@ button:disabled {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.secret-shell-corner {
+  position: absolute;
+  right: 8px;
+  bottom: 6px;
+  font-size: 10px;
+  line-height: 1;
+  opacity: 0.68;
+  pointer-events: none;
+}
+
+.waiting-notice-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: rgba(59, 130, 246, 0.14);
+  border: 1px solid rgba(96, 165, 250, 0.55);
+  color: #bfdbfe;
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 13px;
+  font-weight: 700;
 }
 
 /* Bottom controls */
@@ -849,6 +929,15 @@ button:disabled {
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+.modal-actions-row {
+  display: flex;
+  gap: 8px;
+}
+
+.modal-actions-row > button {
+  flex: 1;
 }
 
 /* ---------- Mobile Landscape Compact Mode ---------- */

@@ -10,6 +10,7 @@ interface LobbyScreenProps {
   onToggleMute: () => void;
   onCopyInvite: () => void;
   onStartGame: () => void;
+  onKickPlayer: (targetId: string) => void;
   onLeave: () => void;
 }
 
@@ -21,6 +22,7 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
   onToggleMute,
   onCopyInvite,
   onStartGame,
+  onKickPlayer,
   onLeave,
 }) => {
   const canStart =
@@ -37,7 +39,7 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
           {muted ? '🔇' : '🔊'}
         </button>
         <button type="button" className="icon-btn" onClick={onLeave}>
-          退出
+          {isHost ? '退出' : '退出房间'}
         </button>
       </div>
 
@@ -63,8 +65,19 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                 {p.name}
                 {p.id === view.myPlayerId ? '（我）' : ''}
               </span>
-              <span style={{ fontSize: 12, color: 'var(--muted)' }}>
-                {p.online ? '已就绪' : '掉线中'}
+              <span className="seat-actions">
+                <span style={{ fontSize: 12, color: 'var(--muted)' }}>
+                  {p.online ? '已就绪' : '掉线中'}
+                </span>
+                {isHost && p.id !== view.hostId && (
+                  <button
+                    type="button"
+                    className="btn-ghost btn-xs"
+                    onClick={() => onKickPlayer(p.id)}
+                  >
+                    移出
+                  </button>
+                )}
               </span>
             </div>
           ))}

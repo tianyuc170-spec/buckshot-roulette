@@ -65,11 +65,15 @@ function shuffle<T>(items: T[], rng: RngFn): T[] {
   return arr;
 }
 
+function isActiveParticipant(player: Player | undefined): player is Player {
+  return Boolean(player && player.alive && !player.waiting);
+}
+
 function findNextAliveIndex(players: Player[], fromIndex: number): number {
   const count = players.length;
   for (let offset = 1; offset <= count; offset += 1) {
     const idx = (fromIndex + offset) % count;
-    if (players[idx]?.alive) {
+    if (isActiveParticipant(players[idx])) {
       return idx;
     }
   }
@@ -78,7 +82,7 @@ function findNextAliveIndex(players: Player[], fromIndex: number): number {
 
 function ensureCurrentTurnAlive(state: GameState): void {
   if (state.players.length === 0) return;
-  if (!state.players[state.currentTurnIndex]?.alive) {
+  if (!isActiveParticipant(state.players[state.currentTurnIndex])) {
     state.currentTurnIndex = findNextAliveIndex(state.players, state.currentTurnIndex);
   }
 }
@@ -99,6 +103,7 @@ export function createInitialState(
         name: cleanName,
         alive: true,
         online: true,
+        waiting: false,
         hp: INITIAL_HP,
         maxHp: MAX_HP,
         cuffed: false,
@@ -133,30 +138,87 @@ export function joinPlayer(
       existing.name = sanitizeName(name, existing.name);
     }
     if (wasOffline && state.phase !== 'LOBBY') {
-      pushEvent(state, `🔌 ${existing.name} 重新连接回到牌桌`);
+      pushEvent(
+        state,
+        existing.waiting
+          ? `🔌 ${existing.name} 重新连接回到观战席`
+          : `🔌 ${existing.name} 重新连接回到牌桌`,
+      );
     }
     return { ok: true };
   }
 
-  if (state.phase !== 'LOBBY') {
-    return { ok: false, error: '对局已开始，无法加入新玩家', fatal: true };
-  }
   if (state.players.length >= MAX_PLAYERS) {
     return { ok: false, error: '房间人数已满（最多 4 人）', fatal: true };
   }
 
+  const isWaiting = state.phase !== 'LOBBY';
   const cleanName = sanitizeName(name, `玩家${state.players.length + 1}`);
   state.players.push({
     id: playerId,
     name: cleanName,
     alive: true,
     online: true,
+    waiting: isWaiting,
     hp: INITIAL_HP,
     maxHp: MAX_HP,
     cuffed: false,
     items: [],
   });
-  pushEvent(state, `➕ ${cleanName} 加入了房间`);
+  pushEvent(
+    state,
+    isWaiting ? `👀 ${cleanName} 进入房间观战候场` : `➕ ${cleanName} 加入了房间`,
+  );
+  return { ok: true };
+}
+
+export function kickPlayer(
+  state: GameState,
+  actorId: string,
+  targetId: string,
+): ActionResult {
+  if (actorId !== state.hostId) {
+    return { ok: false, error: '只有房主可以移出玩家' };
+  }
+  if (state.phase !== 'LOBBY') {
+    return { ok: false, error: '仅在大厅阶段可移出玩家' };
+  }
+  if (targetId === state.hostId) {
+    return { ok: false, error: '不能移出房主自己' };
+  }
+  const idx = state.players.findIndex((p) => p.id === targetId);
+  if (idx === -1) {
+    return { ok: false, error: '玩家不在房间中' };
+  }
+  const [removed] = state.players.splice(idx, 1);
+  pushEvent(state, `🚫 ${removed.name} 已被房主移出房间`);
+  return { ok: true };
+}
+
+export function leavePlayer(
+  state: GameState,
+  actorId: string,
+  playerId: string,
+): ActionResult {
+  if (actorId !== playerId) {
+    return { ok: false, error: '无权替其他玩家退出' };
+  }
+  if (playerId === state.hostId) {
+    return { ok: false, error: '房主无法通过此操作退出房间' };
+  }
+  const idx = state.players.findIndex((p) => p.id === playerId);
+  if (idx === -1) {
+    return { ok: false, error: '玩家不在房间中' };
+  }
+  const player = state.players[idx];
+  if (state.phase !== 'LOBBY' && !player.waiting) {
+    return { ok: false, error: '对局进行中无法直接退出占位' };
+  }
+  state.players.splice(idx, 1);
+  if (idx < state.currentTurnIndex) {
+    state.currentTurnIndex = Math.max(0, state.currentTurnIndex - 1);
+  }
+  pushEvent(state, `👋 ${player.name} 退出了房间`);
   return { ok: true };
 }
 
@@ -193,7 +255,7 @@ export function enterLoadChamber(state: GameState, rng: RngFn = defaultRng): voi
   state.lastShot = null;
 
   for (const player of state.players) {
-    if (!player.alive) continue;
+    if (!isActiveParticipant(player)) continue;
     for (let i = 0; i < ITEMS_PER_LOAD; i += 1) {
       if (player.items.length < MAX_ITEMS) {
         const item = ALL_ITEMS[Math.floor(rng() * ALL_ITEMS.length)] as ItemType;
@@ -239,6 +301,7 @@ export function startGame(
 
   for (const player of state.players) {
     player.alive = true;
+    player.waiting = false;
     player.hp = INITIAL_HP;
     player.maxHp = MAX_HP;
     player.cuffed = false;
@@ -254,6 +317,44 @@ export function startGame(
   state.privatePeek = {};
 
   enterLoadChamber(state, rng);
+  return { ok: true };
+}
+
+export function returnToLobby(
+  state: GameState,
+  actorId: string,
+): ActionResult {
+  if (actorId !== state.hostId) {
+    return { ok: false, error: '只有房主可以返回大厅' };
+  }
+  if (state.phase === 'LOBBY') {
+    return { ok: false, error: '当前已在组队大厅' };
+  }
+
+  state.phase = 'LOBBY';
+  state.currentTurnIndex = 0;
+  state.chamber = [];
+  state.roundLoadSummary = { live: 0, blank: 0 };
+  state.sawedOff = false;
+  state.cuffsUsedThisTurn = false;
+  state.privatePeek = {};
+  state.lastShot = null;
+  state.winnerId = null;
+  state.roundNumber = 0;
+  state.sfx = undefined;
+
+  for (const player of state.players) {
+    player.alive = true;
+    player.waiting = false;
+    player.hp = INITIAL_HP;
+    player.maxHp = MAX_HP;
+    player.cuffed = false;
+    player.items = [];
+  }
+
+  const resetMsg = '🔄 房主已将房间重置回组队大厅';
+  state.lastEventText = resetMsg;
+  state.eventLog = [resetMsg];
   return { ok: true };
 }
 
@@ -279,7 +380,7 @@ export function useItem(
     return { ok: false, error: '当前阶段不能使用道具' };
   }
   const actor = state.players[state.currentTurnIndex];
-  if (!actor || actor.id !== actorId || !actor.alive) {
+  if (!isActiveParticipant(actor) || actor.id !== actorId) {
     return { ok: false, error: '当前不是你的回合' };
   }
   if (itemIndex < 0 || itemIndex >= actor.items.length) {
@@ -366,7 +467,7 @@ export function useItem(
         return { ok: false, error: '本回合已使用过手铐' };
       }
       const eligible = state.players.filter(
-        (p) => p.alive && p.id !== actorId && !p.cuffed,
+        (p) => isActiveParticipant(p) && p.id !== actorId && !p.cuffed,
       );
       if (eligible.length === 0) {
         return { ok: false, error: '没有可拷住的存活对手' };
@@ -405,13 +506,13 @@ export function shoot(
     return { ok: false, error: '当前阶段无法开枪' };
   }
   const shooter = state.players[state.currentTurnIndex];
-  if (!shooter || shooter.id !== actorId || !shooter.alive) {
+  if (!isActiveParticipant(shooter) || shooter.id !== actorId) {
     return { ok: false, error: '当前不是你的回合' };
   }
   if (state.chamber.length === 0) {
     return { ok: false, error: '弹仓已空' };
   }
-  const target = state.players.find((p) => p.id === targetId && p.alive);
+  const target = state.players.find((p) => p.id === targetId && isActiveParticipant(p));
   if (!target) {
     return { ok: false, error: '开枪目标无效或已淘汰' };
   }
@@ -461,7 +562,7 @@ export function finishShotResult(
 ): boolean {
   if (state.phase !== 'SHOT_RESULT') return false;
 
-  const alivePlayers = state.players.filter((p) => p.alive);
+  const alivePlayers = state.players.filter((p) => isActiveParticipant(p));
   if (alivePlayers.length <= 1) {
     const winner = alivePlayers[0] ?? null;
     state.winnerId = winner ? winner.id : null;
@@ -485,7 +586,7 @@ export function finishShotResult(
     // Advance past any cuffed players (capped by players.length to avoid infinite loops)
     for (let guard = 0; guard < state.players.length; guard += 1) {
       const candidate = state.players[nextIdx];
-      if (!candidate || !candidate.alive) {
+      if (!isActiveParticipant(candidate)) {
         nextIdx = findNextAliveIndex(state.players, nextIdx);
         continue;
       }
@@ -512,6 +613,7 @@ export function finishShotResult(
 
 export function buildRoomView(state: GameState, viewerId: string): RoomView {
   const current = state.players[state.currentTurnIndex] ?? null;
+  const viewer = state.players.find((p) => p.id === viewerId);
   return {
     roomCode: state.roomCode,
     hostId: state.hostId,
@@ -526,7 +628,7 @@ export function buildRoomView(state: GameState, viewerId: string): RoomView {
     roundLoadSummary: { ...state.roundLoadSummary },
     sawedOff: state.sawedOff,
     cuffsUsedThisTurn: state.cuffsUsedThisTurn,
-    myPeek: state.privatePeek[viewerId] ?? null,
+    myPeek: viewer?.waiting ? null : (state.privatePeek[viewerId] ?? null),
     lastShot: state.lastShot ? { ...state.lastShot } : null,
     winnerId: state.winnerId,
     sfx: state.sfx ? { ...state.sfx } : undefined,
